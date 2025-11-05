@@ -1,0 +1,243 @@
+@page "/todos"
+@inject IHttpClientFactory HttpClientFactory
+@using Microsoft.AspNetCore.Components.Web
+
+<h3>Todo List</h3>
+
+<div class="mb-3">
+    <div class="input-group">
+        <input @bind="newTodoTitle" @bind:event="oninput" placeholder="New todo..." class="form-control flex-grow-1" @onkeydown="HandleKeyDown" />
+        <select class="form-select ms-2" style="width:60px;max-width:60px;flex-shrink:0;" @bind="newPriority">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+        </select>
+        <button class="btn btn-primary ms-2" @onclick="AddTodo">Add</button>
+        <button class="btn btn-danger ms-2" 
+                @onclick="ConfirmDeleteSelected" dotnet aria-rowcount=""
+                disabled="@(!HasSelectedForDelete)">
+            Delete Selected
+        </button>
+    </div>
+</div>
+
+<div class="table-responsive">
+    <table class="table table-striped">
+        <thead>
+            <tr>
+                <th><input type="checkbox" @onchange="ToggleAllForDelete" /></th>
+                <th><button class="btn btn-link p-0" @onclick="() => SortBy(nameof(TodoItem.IsDone))">Done @SortIndicator(nameof(TodoItem.IsDone))</button></th>
+                <th><button class="btn btn-link p-0" @onclick="() => SortBy(nameof(TodoItem.Title))">Title @SortIndicator(nameof(TodoItem.Title))</button></th>
+                <th><button class="btn btn-link p-0" @onclick="() => SortBy(nameof(TodoItem.Priority))">Priority @SortIndicator(nameof(TodoItem.Priority))</button></th>
+                <th><button class="btn btn-link p-0" @onclick="() => SortBy(nameof(TodoItem.DateAdded))">Date Added @SortIndicator(nameof(TodoItem.DateAdded))</button></th>
+                <th><button class="btn btn-link p-0" @onclick="() => SortBy(nameof(TodoItem.DateCompleted))">Date Completed @SortIndicator(nameof(TodoItem.DateCompleted))</button></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var todo in todos)
+            {
+                <tr>
+                    <td>
+                        <input type="checkbox" 
+                               checked="@todo.SelectedForDelete" 
+                               @onchange="e => ToggleDeleteSelection(todo)" />
+                    </td>
+                    <td>
+                        <input type="checkbox"
+                               checked="@todo.IsDone"
+                               @onchange="() => ToggleDone(todo)" />
+                    </td>
+                    <td>@todo.Title</td>
+                    <td>
+                        <select class="form-select form-select-sm" style="width:auto;min-width:3rem;" value="@todo.Priority" @onchange="e => OnPriorityChanged(todo, e)">
+                            <option value="1">1</option>
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
+                            <option value="5">5</option>
+                        </select>
+                    </td>
+                    <td>@todo.DateAdded.ToLocalTime().ToString("g")</td>
+                    <td>@(todo.DateCompleted?.ToLocalTime().ToString("g") ?? "-")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@if (showDeleteConfirm)
+{
+    <div class="modal fade show" tabindex="-1" style="display: block;">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Confirm Delete</h5>
+                    <button type="button" class="btn-close" @onclick="CancelDelete"></button>
+                </div>
+                <div class="modal-body">
+                    Are you sure you want to delete @selectedForDelete.Count() selected items?
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CancelDelete">Cancel</button>
+                    <button type="button" class="btn btn-danger" @onclick="DeleteSelected">Delete</button>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="modal-backdrop fade show"></div>
+}
+
+@code {
+    private List<TodoItem> todos = new();
+    private string newTodoTitle = string.Empty;
+    private int newPriority = 1;
+    private bool showDeleteConfirm = false;
+    private string? sortColumn = null;
+    private bool sortAscending = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var client = HttpClientFactory.CreateClient("api");
+        todos = await client.GetFromJsonAsync<List<TodoItem>>("/api/todos") ?? new();
+    }
+
+    private void SortBy(string column)
+    {
+        if (sortColumn == column)
+            sortAscending = !sortAscending;
+        else
+        {
+            sortColumn = column;
+            sortAscending = true;
+        }
+
+        todos = column switch
+        {
+            nameof(TodoItem.Title) => sortAscending ? todos.OrderBy(t => t.Title).ToList() : todos.OrderByDescending(t => t.Title).ToList(),
+            nameof(TodoItem.Priority) => sortAscending ? todos.OrderBy(t => t.Priority).ToList() : todos.OrderByDescending(t => t.Priority).ToList(),
+            nameof(TodoItem.DateAdded) => sortAscending ? todos.OrderBy(t => t.DateAdded).ToList() : todos.OrderByDescending(t => t.DateAdded).ToList(),
+            nameof(TodoItem.DateCompleted) => sortAscending ? todos.OrderBy(t => t.DateCompleted ?? DateTime.MinValue).ToList() : todos.OrderByDescending(t => t.DateCompleted ?? DateTime.MinValue).ToList(),
+            nameof(TodoItem.IsDone) => sortAscending ? todos.OrderBy(t => t.IsDone).ToList() : todos.OrderByDescending(t => t.IsDone).ToList(),
+            _ => todos
+        };
+
+        StateHasChanged();
+    }
+
+    private string SortIndicator(string column)
+    {
+        if (sortColumn != column) return string.Empty;
+        return sortAscending ? "▲" : "▼";
+    }
+
+    private bool HasSelectedForDelete => todos.Any(t => t.SelectedForDelete);
+
+    private IEnumerable<TodoItem> selectedForDelete => todos.Where(t => t.SelectedForDelete);
+
+    private async Task AddTodo()
+    {
+        if (string.IsNullOrWhiteSpace(newTodoTitle)) return;
+
+        var newTodo = new TodoItem { Title = newTodoTitle, Priority = newPriority };
+        var client = HttpClientFactory.CreateClient("api");
+
+        var response = await client.PostAsJsonAsync("/api/todos", newTodo);
+        var created = await response.Content.ReadFromJsonAsync<TodoItem>();
+
+        todos.Add(created!);
+        // re-apply sort if active
+        if (!string.IsNullOrEmpty(sortColumn)) SortBy(sortColumn!);
+        newTodoTitle = "";
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await AddTodo();
+        }
+    }
+
+    private async Task ToggleDone(TodoItem todo)
+    {
+        todo.IsDone = !todo.IsDone;
+        todo.DateCompleted = todo.IsDone ? DateTime.UtcNow : null;
+        
+        var client = HttpClientFactory.CreateClient("api");
+        await client.PutAsJsonAsync($"/api/todos/{todo.Id}", todo);
+    }
+
+    private void ToggleDeleteSelection(TodoItem todo)
+    {
+        todo.SelectedForDelete = !todo.SelectedForDelete;
+        StateHasChanged();
+    }
+
+    private async Task OnPriorityChanged(TodoItem todo, ChangeEventArgs e)
+    {
+        if (e?.Value == null) return;
+        if (!int.TryParse(e.Value.ToString(), out var p)) return;
+        todo.Priority = p;
+        var client = HttpClientFactory.CreateClient("api");
+        try
+        {
+            await client.PutAsJsonAsync($"/api/todos/{todo.Id}", todo);
+            if (!string.IsNullOrEmpty(sortColumn)) SortBy(sortColumn!);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Failed to update priority: {ex.Message}");
+        }
+    }
+
+    private void ToggleAllForDelete()
+    {
+        var anySelected = todos.Any(t => t.SelectedForDelete);
+        foreach (var todo in todos)
+        {
+            todo.SelectedForDelete = !anySelected;
+        }
+        StateHasChanged();
+    }
+
+    private void ConfirmDeleteSelected()
+    {
+        showDeleteConfirm = true;
+    }
+
+    private void CancelDelete()
+    {
+        showDeleteConfirm = false;
+    }
+
+    private async Task DeleteSelected()
+    {
+        var client = HttpClientFactory.CreateClient("api");
+        var toDelete = todos.Where(t => t.SelectedForDelete).ToList();
+        
+        foreach (var todo in toDelete)
+        {
+            var resp = await client.DeleteAsync($"/api/todos/{todo.Id}");
+            if (resp.IsSuccessStatusCode)
+            {
+                todos.Remove(todo);
+            }
+        }
+        
+        showDeleteConfirm = false;
+        StateHasChanged();
+    }
+
+    public class TodoItem
+    {
+        public int Id { get; set; }
+        public string Title { get; set; } = "";
+        public int Priority { get; set; }
+        public bool IsDone { get; set; }
+        public DateTime DateAdded { get; set; }
+        public DateTime? DateCompleted { get; set; }
+        public bool SelectedForDelete { get; set; }
+    }
+}
